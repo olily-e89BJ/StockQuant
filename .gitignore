@@ -10,3 +10,14 @@ optimization_package/
 
 # 本地脚本 (跟 proxy token 相关, 不入 git)
 push_via_proxy.sh
+
+# 持仓/分析/信号 (手工维护 + 自动产出, 已落 stock_data/ 下, 二次保险)
+持仓.csv
+**/持仓.csv
+stock_list.csv
+**/stock_list.csv
+
+# 任何 markdown 临时分析笔记
+**/analysis_*.md
+**/daily_*.md
+**/*_report.md
