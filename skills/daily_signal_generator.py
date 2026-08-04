@@ -703,12 +703,18 @@ def main():
                        help='体制标签文件')
     parser.add_argument('--symbols', nargs='+', help='指定股票代码')
     parser.add_argument('--n-stocks', type=int, default=50,
-                       help='分析股票数')
+                       help='分析股票数 (默认 50, --bull-filter-pool 时忽略)')
     parser.add_argument('--top', type=int, default=10,
                        help='推荐TOP N')
     parser.add_argument('--output', help='输出文件路径')
     parser.add_argument('--show-all', action='store_true',
                        help='显示全部股票详情')
+    parser.add_argument('--bull-filter-pool', action='store_true',
+                       help='用 bull_filter v2 多头池当 universe (从 --bull-filter-output 读)')
+    parser.add_argument('--bull-filter-output', default='/tmp/bull_filter_pool.csv',
+                       help='bull_filter 输出的 CSV 路径 (仅 --bull-filter-pool 时使用)')
+    parser.add_argument('--data-dir', default='stock_data',
+                       help='数据目录 (bull_filter 计算时使用)')
 
     args = parser.parse_args()
 
@@ -720,12 +726,65 @@ def main():
     if Path(args.regime_labels).exists():
         generator.load_regime_labels(args.regime_labels)
 
+    # 处理 --bull-filter-pool: 用 v2 多头池当 universe
+    symbols = args.symbols
+    n_stocks = args.n_stocks
+    pool_source = "全市场随机"
+
+    if args.bull_filter_pool and symbols is None:
+        import subprocess
+        import sys as _sys
+        # 跑 bull_filter.py, 写 CSV 到 --bull-filter-output
+        bf_script = Path(args.data_dir).parent / 'skills' / 'bull_filter.py'
+        # 但 skills/ 在 cwd, 找一下
+        bf_candidates = [
+            Path('skills/bull_filter.py'),
+            Path(__file__).parent / 'bull_filter.py',
+        ]
+        bf_script = None
+        for c in bf_candidates:
+            if c.exists():
+                bf_script = c
+                break
+        if bf_script is None:
+            print("❌ 找不到 skills/bull_filter.py")
+            return
+
+        print(f"[INFO] 跑 bull_filter v2 生成多头池...")
+        result = subprocess.run(
+            [_sys.executable, str(bf_script),
+             '--output', args.bull_filter_output,
+             '--data-dir', args.data_dir],
+            capture_output=True, text=True
+        )
+        if result.returncode != 0:
+            print(f"❌ bull_filter 跑失败:\n{result.stderr}")
+            return
+
+        # 读多头池 csv, 提取 symbol 列
+        pool_path = Path(args.bull_filter_output)
+        if not pool_path.exists():
+            print(f"❌ bull_filter 没生成 {args.bull_filter_output}")
+            return
+
+        import pandas as pd
+        pool_df = pd.read_csv(pool_path)
+        if 'symbol' not in pool_df.columns:
+            print(f"❌ bull_filter 输出格式不对, 缺 'symbol' 列")
+            return
+        symbols = pool_df['symbol'].astype(str).str.zfill(6).tolist()
+        pool_source = f"bull_filter v2 池 ({len(symbols)} 只)"
+        print(f"[OK] bull_filter 池: {len(symbols)} 只, symbols={symbols[:5]}{'...' if len(symbols) > 5 else ''}")
+
     # 生成报告
     report = generator.generate_daily_report(
-        symbols=args.symbols,
-        n_stocks=args.n_stocks,
+        symbols=symbols,
+        n_stocks=n_stocks,
         top_n=args.top,
     )
+    # 替换 "分析股票数" 字段为 pool_source 信息 (通过 format 之前修改 report)
+    if pool_source != "全市场随机":
+        print(f"[INFO] 股票池来源: {pool_source}")
 
     # 格式化输出
     text = generator.format_report(report, show_all=args.show_all)
