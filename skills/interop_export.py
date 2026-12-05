@@ -325,6 +325,8 @@ def export_for_a(filepath, out_path=None, regime=None, revert_inert=True,
             'mode': 'vote',
             'note': ('本仓回测主路径为投票制 (vectorized_backtest._generate_signals_v2), '
                      '无 4 因子加权评分分支 -> use_weighted_scoring 恒 False'),
+            'execution_path': (data.get('execution_model') or {}).get('path', 'unknown'),
+            'fill': (data.get('execution_model') or {}).get('fill', 'unknown'),
         },
         'param_space_fingerprint': param_space_fingerprint(),
         'selected_system_index': idx,
@@ -349,12 +351,21 @@ def export_for_a(filepath, out_path=None, regime=None, revert_inert=True,
             ('本仓 confidence 为硬编码常数, 非证据派生'),
             ('RSI 0-除约定: 本仓回测用 loss.replace(0, NaN) -> 无损段 RSI=NaN; '
              'A 仓 core 用 no-loss->100 / no-movement->50 -> 极端 bar 判定可能分叉'),
-            ('指标窗口右端差一根 bar: 本仓指标基于 close[T-1], A 仓基于 close[T] '
-             '(两者价格项都用 close[T]) -> 同参数下"价格 vs 指标"比较项 '
-             '(price_above_slow / bb_*_touch, 权重 0.3/0.5) 在两仓含义不同; '
-             '实测同参数信号一致率约 91%(低阈值) ~ 99.7%(出厂阈值)'),
+            ('指标新鲜度差一根 bar (仅 CPU 回测路径): 本仓决策时均线比 A 仓晚一根 bar '
+             '-> 在"指标内容对齐"的比较下 (A[t] vs B[t+2]), 两仓全部指标类判定项 '
+             '(MA/MACD/KDJ 交叉、MACD 柱转正、RSI 超买超卖) 逐位相同; '
+             '唯一残差是价格锚点: 本仓用 close[T+1] 对比 MA-through-T, '
+             'A 仓用 close[T] 对比 MA-through-T '
+             '(price_above_slow / bb_*_touch / volume_surge, 权重 0.3/0.5/0.3); '
+             '实测同参数信号一致率约 99.7%(出厂阈值) / 91.5%(低阈值 1.0), '
+             '全部差异 bar 均落在价格锚点上'),
             ('阈值型参数作用在指标值上, 指标值的分布不因窗口右端差一根 bar 而改变 '
              '-> 参数可迁移; 但 A 侧日常信号不会与本仓回测信号逐位相同'),
+            ('成交口径与产出路径绑定: GPU 路径 (gpu_backtest.py) 指标不 shift、'
+             '信号不 shift, 入场按信号当根收盘价成交 (同根成交, 偏乐观); '
+             'CPU 路径 (vectorized_backtest.py) 入场按次日开盘成交。'
+             'A 仓固定次日开盘成交 -> 若本批参数由 GPU 路径产出, '
+             '其回测收益相对 A 侧实盘是高估, 迁移后须以 A 侧回测重新校准'),
         ],
     }
 

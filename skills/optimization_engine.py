@@ -1518,6 +1518,22 @@ class OptimizationEngine:
             # ---- 互操作契约: 模式开关 (见 docstring) ----
             'use_weighted_scoring': False,
             'param_space': space_fp,
+            # ---- 执行口径: 决定 fitness 是在什么成交假设下算出来的 ----
+            'execution_model': {
+                'path': 'gpu' if getattr(self, 'use_gpu', False) else 'cpu',
+                'indicator_lag_at_decision': (
+                    0 if getattr(self, 'use_gpu', False) else 1),
+                'fill': ('same_bar_close' if getattr(self, 'use_gpu', False)
+                         else 'next_bar_open'),
+                'note': (
+                    'GPU 路径 (gpu_backtest.py): 指标不 shift、信号不 shift, '
+                    '入场按信号当根收盘价成交 -> 同根成交, 偏乐观; '
+                    'CPU 路径 (vectorized_backtest.py): 指标 shift(1) + '
+                    '信号 shift(1), 决策时均线比 A 仓晚一根 bar, '
+                    '入场按次日开盘成交。'
+                    'A 仓固定次日开盘成交 -> GPU 产出的参数迁到 A 后'
+                    '回测表现相对高估, 须以 A 侧回测重新校准'),
+            },
             'n_stocks': len(self.stock_data or {}),
             'data_start': str(data_start) if data_start is not None else None,
             'data_end': str(data_end) if data_end is not None else None,

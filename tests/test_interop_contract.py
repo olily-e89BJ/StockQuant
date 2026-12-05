@@ -231,3 +231,67 @@ class TestContractMirrorsA:
                      encoding='utf-8')
         with pytest.raises(ValueError):
             load_optimized_params(str(p))
+
+# ------------------------------------------------- 执行口径 (成交假设) 契约
+class TestExecutionModelContract:
+    """fitness 是在什么成交假设下算出来的, 必须随结果一起落盘。
+
+    B 仓内部有两条回测引擎, 口径不同:
+      CPU 路径 (vectorized_backtest.py): 指标 shift(1) + 信号 shift(1),
+          决策时均线比 A 仓晚一根 bar, 入场按**次日开盘**成交;
+      GPU 路径 (gpu_backtest.py): 指标不 shift、信号不 shift,
+          均线与 A 仓同新鲜度, 但入场按**信号当根收盘价**成交 (同根成交, 偏乐观)。
+    A 仓固定次日开盘成交 -> 若参数由 GPU 路径产出, 迁到 A 后回测收益是高估。
+    """
+
+    def test_execution_model_recorded_on_save(self, saved_result):
+        data = json.loads(saved_result.read_text(encoding='utf-8'))
+        em = data.get('execution_model')
+        assert em, '落盘必须记录 execution_model'
+        assert em['path'] in ('cpu', 'gpu')
+        assert em['fill'] in ('next_bar_open', 'same_bar_close')
+        assert em['indicator_lag_at_decision'] in (0, 1)
+
+    def test_cpu_path_declares_next_open_fill(self, saved_result):
+        """本仓无 GPU 时 (沙箱/普通部署) 走 CPU 路径 -> 次日开盘成交。"""
+        data = json.loads(saved_result.read_text(encoding='utf-8'))
+        em = data['execution_model']
+        if em['path'] == 'cpu':
+            assert em['fill'] == 'next_bar_open'
+            assert em['indicator_lag_at_decision'] == 1
+
+    def test_export_surfaces_execution_path(self, saved_result, tmp_path):
+        from interop_export import export_for_a
+        out = tmp_path / 'for_a.json'
+        export_for_a(str(saved_result), out_path=str(out))
+        interop = json.loads(out.read_text(encoding='utf-8'))['interop']
+        assert interop['producer']['execution_path'] in ('cpu', 'gpu', 'unknown')
+        assert interop['producer']['fill'] in (
+            'next_bar_open', 'same_bar_close', 'unknown')
+
+    def test_fill_caveat_declared(self, saved_result, tmp_path):
+        """成交口径差异必须写进 caveats, 否则 A 侧使用者无从知晓。"""
+        from interop_export import export_for_a
+        out = tmp_path / 'for_a.json'
+        export_for_a(str(saved_result), out_path=str(out))
+        caveats = json.loads(out.read_text(encoding='utf-8'))['interop']['caveats']
+        joined = '\n'.join(caveats)
+        assert '同根成交' in joined
+        assert '次日开盘' in joined
+
+    def test_cpu_and_gpu_paths_are_source_distinct(self):
+        """锁住两条路径的源码事实: CPU 信号移位、GPU 不移位且按当根收盘成交。
+
+        改动任一路径的时点语义时, 本测试会立刻红, 提醒同步更新
+        execution_model 与 interop caveats。
+        """
+        cpu_src = (SKILLS_DIR / 'vectorized_backtest.py').read_text(
+            encoding='utf-8')
+        gpu_src = (SKILLS_DIR / 'gpu_backtest.py').read_text(encoding='utf-8')
+        assert 'signals = signals.shift(1)' in cpu_src, 'CPU 路径预期有信号移位'
+        assert 'signals = signals.shift(1)' not in gpu_src, \
+            'GPU 路径预期无信号移位'
+        assert 'entry_price = open_[entry_day]' in cpu_src, \
+            'CPU 路径预期按次日开盘入场'
+        assert 'entry_price = c[entry_idx]' in gpu_src, \
+            'GPU 路径预期按信号当根收盘价入场'
