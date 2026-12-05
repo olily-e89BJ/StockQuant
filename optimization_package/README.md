@@ -9,29 +9,57 @@
 ## 目录结构
 
 ```
-optimization_package/
-├── README.md               # 本文档
-├── requirements.txt        # Python依赖
-├── pack.py                 # 打包脚本(在原项目目录运行)
-├── fetch_data.py           # 阶段1: 数据获取(需联网)
-├── run_optimize.py         # 阶段2: 参数优化(离线)
-├── skills/                 # 核心模块(由pack.py生成)
+仓库根 (StockQuant/)
+├── pack.py                 # 打包脚本 (在本目录运行: python pack.py)
+├── skills/                 # 主链真相源 (唯一真相源, 请勿手改)
 │   ├── market_regime_classifier.py   # 大盘态势分类
 │   ├── historical_data_manager.py    # Parquet数据管理
-│   ├── parameter_space.py            # 25维参数空间
+│   ├── parameter_space.py            # 26维参数空间
 │   ├── vectorized_backtest.py        # 向量化回测引擎
 │   ├── optimization_engine.py        # GA优化引擎
-│   ├── multi_stock_backtester.py     # 多股票回测
-│   ├── optimization_config.py        # 配置管理
-│   ├── daily_signal_generator.py     # 每日信号生成
-│   ├── indicator_system_report.py    # 报告生成
+│   ├── optimized_params.py           # 优化结果 -> 生产参数下发契约
+│   ├── interop_export.py             # 导出为 A 仓可消费形态 (含逐维证据标注)
 │   └── ...                           # 其他依赖模块
-└── stock_data/             # 数据目录(运行后生成)
+│
+optimization_package/       # 部署包 (可整体复制到目标电脑)
+├── README.md               # 本文档
+├── requirements.txt        # Python依赖
+├── fetch_data.py           # 阶段1: 数据获取(需联网)
+├── run_optimize.py         # 阶段2: 参数优化(离线)
+├── run_fetch.bat / run_optimize.bat   # Windows 一键脚本
+├── skills/                 # 核心模块 (由 pack.py 按依赖闭包自动生成)
+└── stock_data/             # 数据目录 (运行后生成)
     ├── historical/         # Parquet历史数据
     ├── regime_labels.csv   # 大盘体制标签
     ├── optimization_result.json  # 优化结果
     └── reports/            # 优化报告
 ```
+
+> `pack.py` 按 **import 依赖闭包**自动发现要打包的模块 (AST 扫描 + 递归),
+> 主链新增依赖不会漏打; 产物带 `PROVENANCE.json` (源 commit + 每文件 sha256),
+> 可自证来自哪个版本。
+
+## 与 A 仓的分工 (B 算参数, A 做日常分析)
+
+本仓定位为**参数优化器**; A 仓 (skills-quant-framework) 定位为**日常分析引擎**。
+两者的参数契约通过 `optimized_params.py` / `interop_export.py` 打通:
+
+```bash
+# 1) 本仓优化并落盘
+python optimization_package/run_optimize.py
+
+# 2) 导出为 A 仓可直接消费的形态 (死维回退 + 逐维证据标注)
+python -c "import sys; sys.path.insert(0, 'skills');   from interop_export import export_for_a;   export_for_a('stock_data/optimization_result.json',                out_path='stock_data/optimization_result.for_a.json')"
+
+# 3) A 仓加载 (A 侧的 optimized_params.load_optimized_params 直接可读)
+```
+
+导出物里的 `interop.param_evidence` 逐维标注: `optimized` = 该维在本仓回测
+主路径被消费、fitness 有依据; `inert` = 本仓 GA 中**无 fitness 依据的死维**,
+导出时已回退到参数空间规范默认值; `mode_switch` = 模式开关。
+
+`use_weighted_scoring` 一律为 `False` —— 如实反映本仓回测主路径是投票制
+(恒无 4 因子加权评分分支)。这样 A 侧不会去消费那 6 个无依据的评分维。
 
 ## 快速开始
 
@@ -45,15 +73,17 @@ pip install -r requirements.txt
 python -c "import pandas, numpy, akshare, pyarrow; print('OK')"
 ```
 
-### 2. 打包(在原项目目录运行)
+### 2. 打包(在仓库根目录运行)
 
 ```bash
-cd Stocks
-python optimization_package/pack.py
+cd StockQuant
+python pack.py
 ```
 
-这会将所有需要的模块复制到 `optimization_package/skills/` 目录。
-之后将整个 `optimization_package/` 目录复制到目标电脑。
+这会把主链 `skills/` 按 import 依赖闭包复制到 `optimization_package/skills/`,
+并写入 `PROVENANCE.json`。之后将整个 `optimization_package/` 目录复制到目标电脑
+即可 —— 包内已含入口脚本与依赖清单, **在目标电脑上从任意目录运行都指向包内的
+`stock_data/`** (路径基准统一为 `__file__`, 与 CWD 无关)。
 
 ### 3. 数据获取(需联网, 约2-4小时)
 

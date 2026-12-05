@@ -6,7 +6,14 @@ fetch_*.log
 *.log
 .DS_Store
 .claude/
-optimization_package/
+# 部署包: skills/ 是构建产物 (由 pack.py 生成), 入口脚本入库 (可离线分发)
+optimization_package/*
+!optimization_package/README.md
+!optimization_package/fetch_data.py
+!optimization_package/requirements.txt
+!optimization_package/run_fetch.bat
+!optimization_package/run_optimize.bat
+!optimization_package/run_optimize.py
 
 # 本地脚本 (跟 proxy token 相关, 不入 git)
 push_via_proxy.sh
