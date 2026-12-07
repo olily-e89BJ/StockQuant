@@ -9,29 +9,68 @@
 ## 目录结构
 
 ```
-optimization_package/
-├── README.md               # 本文档
-├── requirements.txt        # Python依赖
-├── pack.py                 # 打包脚本(在原项目目录运行)
-├── fetch_data.py           # 阶段1: 数据获取(需联网)
-├── run_optimize.py         # 阶段2: 参数优化(离线)
-├── skills/                 # 核心模块(由pack.py生成)
+仓库根 (StockQuant/)
+├── pack.py                 # 打包脚本 (在本目录运行: python pack.py)
+├── skills/                 # 主链真相源 (唯一真相源, 请勿手改)
 │   ├── market_regime_classifier.py   # 大盘态势分类
 │   ├── historical_data_manager.py    # Parquet数据管理
-│   ├── parameter_space.py            # 25维参数空间
+│   ├── parameter_space.py            # 26维参数空间
 │   ├── vectorized_backtest.py        # 向量化回测引擎
 │   ├── optimization_engine.py        # GA优化引擎
-│   ├── multi_stock_backtester.py     # 多股票回测
-│   ├── optimization_config.py        # 配置管理
-│   ├── daily_signal_generator.py     # 每日信号生成
-│   ├── indicator_system_report.py    # 报告生成
+│   ├── optimized_params.py           # 优化结果 -> 生产参数下发契约
+│   ├── interop_export.py             # 导出为 A 仓可消费形态 (含逐维证据标注)
 │   └── ...                           # 其他依赖模块
-└── stock_data/             # 数据目录(运行后生成)
+│
+optimization_package/       # 部署包 (可整体复制到目标电脑)
+├── README.md               # 本文档
+├── requirements.txt        # Python依赖
+├── fetch_data.py           # 阶段1: 数据获取(需联网)
+├── run_optimize.py         # 阶段2: 参数优化(离线)
+├── run_fetch.bat / run_optimize.bat   # Windows 一键脚本
+├── skills/                 # 核心模块 (由 pack.py 按依赖闭包自动生成)
+└── stock_data/             # 数据目录 (运行后生成)
     ├── historical/         # Parquet历史数据
     ├── regime_labels.csv   # 大盘体制标签
     ├── optimization_result.json  # 优化结果
     └── reports/            # 优化报告
 ```
+
+> `pack.py` 按 **import 依赖闭包**自动发现要打包的模块 (AST 扫描 + 递归),
+> 主链新增依赖不会漏打; 产物带 `PROVENANCE.json` (源 commit + 每文件 sha256),
+> 可自证来自哪个版本。
+
+## 与 A 仓的分工 (B 算参数, A 做日常分析)
+
+本仓定位为**参数优化器**; A 仓 (skills-quant-framework) 定位为**日常分析引擎**。
+两者的参数契约通过 `optimized_params.py` / `interop_export.py` 打通:
+
+```bash
+# 1) 本仓优化并落盘
+python optimization_package/run_optimize.py
+
+# 2) 导出为 A 仓可直接消费的形态 (死维回退 + 逐维证据标注)
+python -c "import sys; sys.path.insert(0, 'skills');   from interop_export import export_for_a;   export_for_a('stock_data/optimization_result.json',                out_path='stock_data/optimization_result.for_a.json')"
+
+# 3) A 仓加载 (A 侧的 optimized_params.load_optimized_params 直接可读)
+```
+
+导出物里的 `interop.param_evidence` 逐维标注: `optimized` = 该维在本仓回测
+主路径被消费、fitness 有依据; `inert` = 本仓 GA 中**无 fitness 依据的死维**,
+导出时已回退到参数空间规范默认值; `mode_switch` = 模式开关。
+
+`use_weighted_scoring` 一律为 `False` —— 如实反映本仓回测主路径是投票制
+(恒无 4 因子加权评分分支)。这样 A 侧不会去消费那 6 个无依据的评分维。
+
+导出物还会带 `interop.caveats`(已知边界) 与落盘的 `execution_model`(成交口径):
+
+| 产出路径 | 指标新鲜度 | 入场成交 | 与 A 仓的关系 |
+|----------|-----------|---------|--------------|
+| CPU (`vectorized_backtest.py`) | 决策时均线比 A 晚一根 bar | 次日开盘 | 成交口径与 A 一致, 指标新鲜度差一根 bar |
+| GPU (`gpu_backtest.py`) | 与 A 同新鲜度 | **信号当根收盘价** | 指标口径与 A 一致, 但成交偏乐观 |
+
+⚠️ A 仓固定次日开盘成交。**若本批参数由 GPU 路径产出, 其回测收益相对 A 侧实盘
+是高估**, 迁到 A 后须以 A 侧回测重新校准。落盘 JSON 的 `execution_model.path`
+会记录实际走的哪条路径。
 
 ## 快速开始
 
@@ -45,15 +84,17 @@ pip install -r requirements.txt
 python -c "import pandas, numpy, akshare, pyarrow; print('OK')"
 ```
 
-### 2. 打包(在原项目目录运行)
+### 2. 打包(在仓库根目录运行)
 
 ```bash
-cd Stocks
-python optimization_package/pack.py
+cd StockQuant
+python pack.py
 ```
 
-这会将所有需要的模块复制到 `optimization_package/skills/` 目录。
-之后将整个 `optimization_package/` 目录复制到目标电脑。
+这会把主链 `skills/` 按 import 依赖闭包复制到 `optimization_package/skills/`,
+并写入 `PROVENANCE.json`。之后将整个 `optimization_package/` 目录复制到目标电脑
+即可 —— 包内已含入口脚本与依赖清单, **在目标电脑上从任意目录运行都指向包内的
+`stock_data/`** (路径基准统一为 `__file__`, 与 CWD 无关)。
 
 ### 3. 数据获取(需联网, 约2-4小时)
 
@@ -126,7 +167,7 @@ cp stock_data/reports/* /原项目路径/stock_data/reports/
 | `production` | 100 | 50 | 80 | ~6h | 生产环境 |
 | `thorough` | 150 | 80 | 100 | ~10h | 最终优化 |
 
-### 参数空间(25维)
+### 参数空间(26维)
 
 **指标参数 (13个)**:
 - MA: fast(3-30), mid(10-60), slow(15-120)
@@ -140,7 +181,11 @@ cp stock_data/reports/* /原项目路径/stock_data/reports/
 
 **信号阈值 (4个)**: 买入/卖出信号强度, 综合评分阈值
 
-**仓位参数 (4个)**: 止损(3-15%)/止盈(10-50%)/仓位(30-100%)/追踪止损(3-10%)
+**仓位参数 (5个)**: 止损(3-15%)/止盈(10-50%)/仓位(30-100%)/追踪止损(3-15%)/最短持有(10-90天)
+
+> 注: 评分权重 4 个 + 综合评分阈值 2 个虽在参数空间内, 但本仓 GA 的适应度
+> 路径(投票制回测)**不消费它们** -> 无 fitness 依据, 导出给 A 仓时会回退到
+> 规范默认值, 详见下方「与 A 仓的分工」。
 
 ### 适应度函数
 
@@ -151,12 +196,16 @@ fitness = 0.40 * 达标率(>10%收益)
         + 0.15 * 回撤惩罚(越小越好)
 ```
 
-### Walk-Forward验证
+### 窗口化评估 (Walk-Forward 切窗)
 
-- 训练窗口: 504天(约2年)
-- 测试窗口: 180天(约6个月)
-- 步进: 63天(约3个月)
-- 30年数据约产生110个样本外窗口
+- warmup 前置: 120 个交易日 (跳过前 train_window 天)
+- 评估窗口: 252 个交易日 (约1年)
+- 步进: 63 个交易日 (约3个月)
+
+> ⚠️ 这些窗口是**适应度的评估集, 不是样本外验证集**。本仓 train/val/test
+> 切分链未接线(`splits_dir` 无调用方, `_get_split_data` 未加载时返回全集),
+> GA 的适应度 = 全部窗口上的聚合表现 -> 产出参数属**样本内选择**, 未经样本外
+> 验证。落盘 JSON 的 `oos_policy.isolation` 会如实记为 `none`。
 
 ## 预期输出
 

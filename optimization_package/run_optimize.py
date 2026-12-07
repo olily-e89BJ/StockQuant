@@ -21,7 +21,13 @@ import argparse
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent / 'skills'))
+# 路径基准: __file__ 相对, 与 CWD 无关 ——
+# 否则阶段1 (fetch_data) 写到包内 stock_data/ 而阶段2 从别处跑时读的是
+# CWD 下的 stock_data/ -> "无数据"。
+PKG_ROOT = Path(__file__).resolve().parent
+DEFAULT_DATA_DIR = PKG_ROOT / 'stock_data'
+
+sys.path.insert(0, str(PKG_ROOT / 'skills'))
 
 from optimization_engine import OptimizationEngine
 from optimization_config import (
@@ -184,11 +190,14 @@ def main():
     parser.add_argument('--pop', type=int, help='种群大小')
     parser.add_argument('--gen', type=int, help='最大代数')
     parser.add_argument('--rounds', type=int, default=2, help='迭代轮数')
-    parser.add_argument('--data-dir', default='stock_data', help='数据目录')
-    parser.add_argument('--regime-labels', default='stock_data/regime_labels.csv',
-                       help='体制标签文件')
-    parser.add_argument('--output', default='stock_data/optimization_result.json',
-                       help='输出文件路径')
+    parser.add_argument('--data-dir', default=str(DEFAULT_DATA_DIR),
+                        help=f'数据目录 (默认: {DEFAULT_DATA_DIR})')
+    parser.add_argument('--regime-labels',
+                        default=str(DEFAULT_DATA_DIR / 'regime_labels.csv'),
+                        help='体制标签文件')
+    parser.add_argument('--output',
+                        default=str(DEFAULT_DATA_DIR / 'optimization_result.json'),
+                        help='输出文件路径')
     parser.add_argument('--gpu', action='store_true',
                        help='使用 GPU (Apple Silicon MPS) 加速')
 
