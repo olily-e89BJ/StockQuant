@@ -97,6 +97,14 @@ def run_optimization(args):
 
     # 根据模式运行
     mode = args.mode or config.mode
+
+    # 契约 (2026-12-24 决策): 产物必须含**全局体系**才能导出给 A 仓 ——
+    # 只有 optimize_global 会产出 regime=GLOBAL 的体系, 其余模式不会。
+    if mode not in ('global', 'full'):
+        print("\n[WARN] 模式 '%s' 不含全局优化 -> 产物将**无法导出给 A 仓**" % mode)
+        print("       (A 仓日常路径需要一份全局参数作为各市场体制的兜底)")
+        print("       如需导出: 用默认模式 (mode=full, 含 global) 或显式 --mode global")
+
     total_start = time.time()
 
     if mode == 'global':

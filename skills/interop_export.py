@@ -302,7 +302,20 @@ def export_for_a(filepath, out_path=None, regime=None, revert_inert=True,
 
     from optimized_params import _select_system
     systems_in = data.get('systems') or []
-    idx, system = _select_system(systems_in, regime)
+    try:
+        idx, system = _select_system(systems_in, regime)
+    except ValueError as e:
+        if regime is not None:
+            raise
+        # 契约 (2026-12-24 决策): 本仓产物**必须含全局体系**才能导出给 A 仓
+        # —— A 仓日常路径需要一份全局参数作为各市场体制的兜底。
+        regimes = [s.get('regime') for s in systems_in]
+        raise ValueError(
+            '导出失败: 本仓产物必须包含**全局体系** (regime=GLOBAL) 才能导出给 '
+            'A 仓, 当前体系: %s。\n'
+            '原因: A 仓的日常路径按市场体制取参, 无全局体系时部分体制没有兜底。\n'
+            '修法: 优化时用默认模式 (mode=full, 含 global) 或显式加 --mode global; '
+            '若只想导出某一个体制, 可传 regime= 指定。' % regimes) from e
     raw = system.get('params') or {}
     params, evidence = annotate_params(raw, revert_inert=revert_inert)
 

@@ -362,3 +362,52 @@ class TestExportCleansAllSystems:
             assert any(v.get('reverted') for v in ev.values()), \
                 '%s 没有任何 inert 维被回退' % name
         assert interop['evidence_summary']['systems_cleaned'] == 2
+
+# ------------------------------------------------- 导出必须含全局体系
+class TestExportRequiresGlobalSystem:
+    """契约 (2026-12-24 决策): 本仓产物必须含**全局体系**才能导出给 A 仓。
+
+    A 仓的日常路径按市场体制取参, 无全局体系时部分市场体制没有兜底。
+    只有 optimize_global 会产出 regime=GLOBAL 的体系 —— 故 --mode regime /
+    robust / iterative 的产物导不出去, 错误信息必须说清怎么改。
+    """
+
+    def _regime_only_result(self, tmp_path):
+        from optimization_engine import (IndicatorSystem, Individual,
+                                         OptimizationEngine, OptimizationResult)
+        from parameter_space import ParameterSpace
+        results = {}
+        for regime in ('BULL', 'BEAR'):
+            p = ParameterSpace.get_defaults()
+            system = IndicatorSystem(
+                name='sys-' + regime, description='no-global export test',
+                applicable_regimes=[regime], params=dict(p),
+                fitness_scores={regime: 0.8}, confidence=0.7, sample_count=10)
+            results[regime] = OptimizationResult(
+                regime=regime,
+                best_individual=Individual(params=dict(p), fitness=0.8),
+                best_system=system, all_systems=[system], generations_run=1,
+                total_time_sec=0.1, convergence_gen=1)
+        engine = OptimizationEngine(data_dir=str(tmp_path))
+        engine.results = results
+        out = tmp_path / 'noglobal.json'
+        engine.save_results(str(out))
+        return str(out)
+
+    def test_export_without_global_raises_actionable_error(self, tmp_path):
+        from interop_export import export_for_a
+        src = self._regime_only_result(tmp_path)
+        with pytest.raises(ValueError) as exc:
+            export_for_a(src, out_path=str(tmp_path / 'out.json'))
+        msg = str(exc.value)
+        assert '全局体系' in msg
+        assert 'mode=full' in msg, '错误信息必须给出可执行的修法'
+
+    def test_explicit_regime_export_still_works(self, tmp_path):
+        """显式指定 regime 时仍可导出单个体系 (不需要全局体系)。"""
+        from interop_export import export_for_a
+        src = self._regime_only_result(tmp_path)
+        dst = tmp_path / 'bull.json'
+        summary = export_for_a(src, out_path=str(dst), regime='BULL')
+        assert summary['selected_regime'] == 'BULL'
+        assert dst.exists()
