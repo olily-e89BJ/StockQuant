@@ -295,3 +295,70 @@ class TestExecutionModelContract:
             'CPU 路径预期按次日开盘入场'
         assert 'entry_price = c[entry_idx]' in gpu_src, \
             'GPU 路径预期按信号当根收盘价入场'
+
+# ------------------------------------------------- 多体系导出的 inert 回退
+class TestExportCleansAllSystems:
+    """导出时必须对**每个**体系回退 inert 维, 不只被选中的那个。
+
+    A 侧有两套 loader, 选中哪个体系取决于调用方:
+      web_app: optimized_params._select_system 按 regime 字段精确匹配
+      日报:    daily_signal_generator.load_systems 按 applicable_regimes
+               挂载后按 confidence 挑最高
+    两者在 applicable_regimes 重叠时可能选到不同体系 -> 只回退被选中的那个,
+    其余体系里的 GA 随机漂移会随导出物流到 A 侧。
+    """
+
+    def _multi_system_result(self, tmp_path):
+        from optimization_engine import (IndicatorSystem, Individual,
+                                         OptimizationEngine, OptimizationResult)
+        from parameter_space import ParameterSpace
+        results = {}
+        for regime, conf, fitness, ma in (('GLOBAL', 0.7, 0.83, 5),
+                                          ('BULL', 0.6, 0.50, 8)):
+            p = ParameterSpace.get_defaults()
+            p.update({'ma_fast': ma, 'w_trend': 47.0, 'w_momentum': 11.0,
+                      'w_risk': 28.0, 'w_performance': 39.0,
+                      'score_buy_threshold': 77.0, 'score_sell_threshold': 22.0})
+            system = IndicatorSystem(
+                name='sys-' + regime, description='multi-system export test',
+                applicable_regimes=[regime], params=dict(p),
+                fitness_scores={regime: fitness}, confidence=conf, sample_count=10)
+            results[regime] = OptimizationResult(
+                regime=regime,
+                best_individual=Individual(params=dict(p), fitness=fitness),
+                best_system=system, all_systems=[system], generations_run=1,
+                total_time_sec=0.1, convergence_gen=1)
+        engine = OptimizationEngine(data_dir=str(tmp_path))
+        engine.results = results
+        out = tmp_path / 'multi.json'
+        engine.save_results(str(out))
+        return str(out)
+
+    def test_all_systems_inert_dims_reverted(self, tmp_path):
+        from interop_export import export_for_a
+        from parameter_space import ParameterSpace
+        src = self._multi_system_result(tmp_path)
+        dst = tmp_path / 'multi.for_a.json'
+        export_for_a(src, out_path=str(dst))
+        data = json.loads(dst.read_text(encoding='utf-8'))
+        defaults = ParameterSpace.get_defaults()
+        assert len(data['systems']) == 2
+        for s in data['systems']:
+            for dim in ('w_trend', 'w_momentum', 'w_risk', 'w_performance',
+                        'score_buy_threshold', 'score_sell_threshold'):
+                assert s['params'][dim] == defaults[dim], (
+                    '%s 的 inert 维 %s 未回退' % (s['name'], dim))
+
+    def test_evidence_by_system_covers_every_system(self, tmp_path):
+        from interop_export import export_for_a
+        src = self._multi_system_result(tmp_path)
+        dst = tmp_path / 'multi.for_a.json'
+        export_for_a(src, out_path=str(dst))
+        interop = json.loads(dst.read_text(encoding='utf-8'))['interop']
+        by_sys = interop['param_evidence_by_system']
+        assert len(by_sys) == 2
+        for name, ev in by_sys.items():
+            assert ev, name
+            assert any(v.get('reverted') for v in ev.values()), \
+                '%s 没有任何 inert 维被回退' % name
+        assert interop['evidence_summary']['systems_cleaned'] == 2

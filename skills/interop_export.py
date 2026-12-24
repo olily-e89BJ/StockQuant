@@ -310,11 +310,20 @@ def export_for_a(filepath, out_path=None, regime=None, revert_inert=True,
     mode = bool(data.get('use_weighted_scoring', False))
     data['use_weighted_scoring'] = mode
 
-    # 把选中 system 的参数替换成 (回退 inert 后的) 导出参数
+    # 回退 inert 维: **对每个体系都做**, 不只被选中的那个。
+    #
+    # 原因: A 侧有两套 loader, 选中哪个体系取决于调用方 ——
+    #   web_app: optimized_params._select_system 按 regime 字段精确匹配
+    #   日报:    daily_signal_generator.load_systems 按 applicable_regimes
+    #            挂载后按 confidence 挑最高
+    # 两者在 applicable_regimes 重叠时可能选到**不同**体系。若只回退被选中的
+    # 那个, 未被选中体系里的 GA 随机漂移会随导出物流到 A 侧。
+    evidence_by_system = {}
     for s in data.get('systems') or []:
-        if s is system:
-            s['params'] = params
-            break
+        s_params, s_evidence = annotate_params(s.get('params') or {},
+                                               revert_inert=revert_inert)
+        s['params'] = s_params
+        evidence_by_system[s.get('name') or ('system_%d' % len(evidence_by_system))] = s_evidence
 
     data['interop'] = {
         'schema': 'stockquant->skills-quant-framework/params/v1',
@@ -332,6 +341,7 @@ def export_for_a(filepath, out_path=None, regime=None, revert_inert=True,
         'selected_system_index': idx,
         'selected_regime': system.get('regime'),
         'param_evidence': evidence,
+        'param_evidence_by_system': evidence_by_system,
         'evidence_summary': {
             'optimized': sum(1 for v in evidence.values()
                              if v['status'] == EV_OPTIMIZED),
@@ -339,6 +349,10 @@ def export_for_a(filepath, out_path=None, regime=None, revert_inert=True,
                           if v['status'] == EV_INERT),
             'inert_reverted': sum(1 for v in evidence.values()
                                   if v.get('reverted')),
+            'systems_cleaned': len(evidence_by_system),
+            'inert_reverted_all_systems': sum(
+                1 for ev in evidence_by_system.values()
+                for v in ev.values() if v.get('reverted')),
             'mode_switch': sum(1 for v in evidence.values()
                                if v['status'] == EV_MODE),
             'unknown': sum(1 for v in evidence.values()
