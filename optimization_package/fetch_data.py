@@ -20,8 +20,15 @@ import sys
 import argparse
 from pathlib import Path
 
+# 路径基准: __file__ 相对, 与 CWD 无关 (与 run_optimize.py 同一约定) ——
+# 否则从不同目录运行会读写不同的 stock_data/。
+PKG_ROOT = Path(__file__).resolve().parent
+DEFAULT_DATA_DIR = PKG_ROOT / 'stock_data'
+SKILLS_DIR = PKG_ROOT / 'skills'
+STOCK_LIST_CSV = SKILLS_DIR / 'stock_list.csv'
+
 # 确保skills目录在路径中
-sys.path.insert(0, str(Path(__file__).parent / 'skills'))
+sys.path.insert(0, str(SKILLS_DIR))
 
 from historical_data_manager import HistoricalDataManager
 from market_regime_classifier import MarketRegimeClassifier
@@ -46,7 +53,7 @@ def fetch_stock_data(args):
         except Exception as e:
             print(f"[WARN] 获取股票列表失败: {e}")
             print("[INFO] 尝试从本地stock_list.csv加载...")
-            stock_list = Path('skills/stock_list.csv')
+            stock_list = STOCK_LIST_CSV
             if stock_list.exists():
                 import pandas as pd
                 df = pd.read_csv(stock_list, encoding='utf-8-sig')
@@ -54,7 +61,7 @@ def fetch_stock_data(args):
                 symbols = [str(c).zfill(6) for c in df[col].tolist()]
     else:
         # 从本地列表随机抽样
-        stock_list = Path('skills/stock_list.csv')
+        stock_list = STOCK_LIST_CSV
         if stock_list.exists():
             import pandas as pd
             import random
@@ -146,7 +153,8 @@ def main():
     parser.add_argument('--full', action='store_true', help='全量A股')
     parser.add_argument('--start', default='19960101', help='开始日期')
     parser.add_argument('--index', default='000300', help='大盘指数代码')
-    parser.add_argument('--data-dir', default='stock_data', help='数据目录')
+    parser.add_argument('--data-dir', default=str(DEFAULT_DATA_DIR),
+                        help=f'数据目录 (默认: {DEFAULT_DATA_DIR})')
     parser.add_argument('--workers', type=int, default=4, help='并发数')
     parser.add_argument('--delay', type=float, default=0.3, help='请求间隔(秒)')
     parser.add_argument('--skip-index', action='store_true', help='跳过指数数据获取')

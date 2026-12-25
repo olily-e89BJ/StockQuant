@@ -1484,9 +1484,91 @@ class OptimizationEngine:
         return systems
 
     def save_results(self, filepath):
-        """保存优化结果"""
+        """保存优化结果。
+
+        落盘格式与 A 仓 (skills-quant-framework) 的 optimized_params 契约对齐:
+        顶层 use_weighted_scoring 决定 A 侧走投票制还是 4 因子加权评分。
+
+        ⚠️ 本仓落盘一律 use_weighted_scoring=False, **如实反映本仓回测主路径**
+        (vectorized_backtest._generate_signals_v2) 恒为投票制、恒无加权分支。
+        若标 True, A 侧会走加权评分路径并消费 w_trend/w_momentum/w_risk/
+        w_performance/score_* 六个**在本仓 GA 中无 fitness 依据**的死维。
+
+        其余顶层字段是审计信息, 如实声明本仓**当前尚未提供**的保证
+        (样本外隔离 / 失败可见 / 证据派生 confidence) —— 让 A 侧使用者
+        知道这批参数能用到什么程度。
+        """
+        # ---- 数据范围 (供 A 侧判断参数的时效性) ----
+        data_start = data_end = None
+        for df in (self.stock_data or {}).values():
+            if df is None or len(df) == 0 or '日期' not in df.columns:
+                continue
+            d_min, d_max = df['日期'].min(), df['日期'].max()
+            data_start = d_min if data_start is None else min(data_start, d_min)
+            data_end = d_max if data_end is None else max(data_end, d_max)
+
+        try:
+            from interop_export import param_space_fingerprint
+            space_fp = param_space_fingerprint()
+        except Exception:
+            space_fp = 'unknown'
+
         output = {
             'timestamp': datetime.now().isoformat(),
+            # ---- 互操作契约: 模式开关 (见 docstring) ----
+            'use_weighted_scoring': False,
+            'param_space': space_fp,
+            # ---- 执行口径: 决定 fitness 是在什么成交假设下算出来的 ----
+            'execution_model': {
+                'path': 'gpu' if getattr(self, 'use_gpu', False) else 'cpu',
+                'indicator_lag_at_decision': (
+                    0 if getattr(self, 'use_gpu', False) else 1),
+                'fill': ('same_bar_close' if getattr(self, 'use_gpu', False)
+                         else 'next_bar_open'),
+                'note': (
+                    'GPU 路径 (gpu_backtest.py): 指标不 shift、信号不 shift, '
+                    '入场按信号当根收盘价成交 -> 同根成交, 偏乐观; '
+                    'CPU 路径 (vectorized_backtest.py): 指标 shift(1) + '
+                    '信号 shift(1), 决策时均线比 A 仓晚一根 bar, '
+                    '入场按次日开盘成交。'
+                    'A 仓固定次日开盘成交 -> GPU 产出的参数迁到 A 后'
+                    '回测表现相对高估, 须以 A 侧回测重新校准'),
+            },
+            'n_stocks': len(self.stock_data or {}),
+            'data_start': str(data_start) if data_start is not None else None,
+            'data_end': str(data_end) if data_end is not None else None,
+            # ---- 适应度口径 (本仓 _compute_fitness 的固定权重) ----
+            'fitness_weights': {
+                'target_rate': 0.40,
+                'return': 0.25,
+                'sharpe': 0.20,
+                'drawdown_penalty': 0.15,
+                'note': ('本仓 FitnessEvaluator._compute_fitness 的固定权重; '
+                         'target_rate 的达标线 target_return='
+                         f"{getattr(self.evaluator, 'target_return', 'unknown')}"),
+            },
+            # ---- 如实声明: 本仓当前**没有**样本外隔离 ----
+            'oos_policy': {
+                'isolation': 'none',
+                'note': ('本仓 train/val/test 切分链未接线 (splits_dir 无调用方, '
+                         '_get_split_data 未加载时返回全集) -> GA 训练在含 '
+                         'val/test 股票的数据上, 本次产出**未经样本外验证**; '
+                         'A 侧消费前应知悉'),
+            },
+            # ---- 如实声明: 本仓逐股回测失败静默丢弃 ----
+            'failure_policy': {
+                'silently_dropped': True,
+                'note': ('本仓 _evaluate_params 内 except Exception: continue/pass '
+                         '(8 处) -> 失败股不计入成功率, 适应度不打折; '
+                         '参数组可能只在能跑通的股票上胜出'),
+            },
+            # ---- 如实声明: confidence 为硬编码常数 ----
+            'confidence_policy': {
+                'evidence_derived': False,
+                'note': ('本仓 confidence 为硬编码常数 (0.7 / 0.6 / 0.75 / '
+                         'min(0.9, fitness*1.2)), **非证据派生**, '
+                         '不是校准概率; A 侧勿直接作为决策阈值'),
+            },
             'systems': []
         }
 
